@@ -1,0 +1,12 @@
+bin/
+*.tar
+
+# proofs: keep only the summaries; raw worker logs, pod watches and queue watches stay local
+proofs/*
+!proofs/*-reconcile.txt
+!proofs/1-queue.txt
+!proofs/2-victim.txt
+!proofs/local-e2e.txt
+
+# dashboard setup notes stay local
+DASHBOARD.md

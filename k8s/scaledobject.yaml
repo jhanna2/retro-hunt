@@ -1,0 +1,38 @@
+# Scale workers 0 -> 10 on queue depth.
+#
+# Two triggers, because each one alone is wrong:
+#   lagCount            batches nobody has been given yet. The only signal that can
+#                       wake workers from zero: with no workers, nothing is "pending".
+#                       Needs Redis 7+.
+#   pendingEntriesCount batches handed out but not acknowledged. Keeps workers alive
+#                       while batches are in flight (lag is already 0 by then), and
+#                       wakes a worker to reclaim a dead worker's batch.
+# KEDA scales on whichever asks for more replicas.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata: { name: worker, namespace: hunt }
+spec:
+  scaleTargetRef: { name: worker }
+  minReplicaCount: 0
+  maxReplicaCount: 10
+  pollingInterval: 5   # seconds between checks
+  cooldownPeriod: 30   # seconds idle before going from 1 to 0
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 30 # default is 300; shortened so the demo drains visibly
+  triggers:
+    - type: redis-streams
+      metadata:
+        address: redis.hunt.svc.cluster.local:6379
+        stream: hunt-batches
+        consumerGroup: hunt-workers
+        lagCount: "5"            # one worker per 5 waiting batches: 50 batches -> 10 workers
+        activationLagCount: "0"  # any waiting batch wakes the deployment
+    - type: redis-streams
+      metadata:
+        address: redis.hunt.svc.cluster.local:6379
+        stream: hunt-batches
+        consumerGroup: hunt-workers
+        pendingEntriesCount: "1" # one in-flight batch per worker

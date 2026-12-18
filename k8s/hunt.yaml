@@ -1,0 +1,186 @@
+# Retro-hunt fan-out lab: Redis, the two mocks, the worker Deployment
+# (scaled by KEDA, starts at 0) and network policy.
+# Jobs (fetcher, aggregator) are in their own files so they can be rerun.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hunt
+---
+# ---------------- Redis (Streams need 7.x for consumer group lag) ----------------
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis, namespace: hunt }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: redis
+          image: redis:7.4-alpine
+          # Lab: no persistence. A Redis restart loses the queue (see README, production).
+          args: ["--save", "", "--appendonly", "no"]
+          ports: [{ containerPort: 6379 }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { memory: 256Mi }
+          volumeMounts: [{ name: data, mountPath: /data }]
+      volumes: [{ name: data, emptyDir: {} }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: hunt }
+spec:
+  selector: { app: redis }
+  ports: [{ port: 6379, targetPort: 6379 }]
+---
+# ---------------- mock TIP ----------------
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: mock-tip, namespace: hunt }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: mock-tip } }
+  template:
+    metadata: { labels: { app: mock-tip } }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      automountServiceAccountToken: false
+      containers:
+        - name: mock-tip
+          image: hunt:0.2.0
+          imagePullPolicy: Never # imported straight into each node's containerd
+          command: ["/mock-tip"]
+          env:
+            - { name: TIP_COUNT, value: "5000" }
+            - { name: TIP_DUPLICATES, value: "0" } # set >0 to give the fetcher's dedupe work
+          ports: [{ containerPort: 8080 }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: mock-tip, namespace: hunt }
+spec:
+  selector: { app: mock-tip }
+  ports: [{ port: 8080, targetPort: 8080 }]
+---
+# ---------------- mock EDR (exactly one replica: the rate limit is global) ----------------
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: mock-edr, namespace: hunt }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: mock-edr } }
+  template:
+    metadata: { labels: { app: mock-edr } }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      automountServiceAccountToken: false
+      containers:
+        - name: mock-edr
+          image: hunt:0.2.0
+          imagePullPolicy: Never
+          command: ["/mock-edr"]
+          env:
+            - { name: EDR_RPS, value: "5" }
+            - { name: EDR_BURST, value: "5" }
+          ports: [{ containerPort: 8080 }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: mock-edr, namespace: hunt }
+spec:
+  selector: { app: mock-edr }
+  ports: [{ port: 8080, targetPort: 8080 }]
+---
+# ---------------- worker (KEDA owns the replica count) ----------------
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: worker, namespace: hunt }
+spec:
+  replicas: 0
+  selector: { matchLabels: { app: worker } }
+  template:
+    metadata: { labels: { app: worker } }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      automountServiceAccountToken: false
+      # SIGTERM stops new reads; the batch in hand gets this long to finish.
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: worker
+          image: hunt:0.2.0
+          imagePullPolicy: Never
+          command: ["/worker"]
+          env:
+            - { name: REDIS_ADDR, value: "redis:6379" }
+            - { name: EDR_URL, value: "http://mock-edr:8080" }
+            - { name: CLAIM_IDLE, value: "30s" }
+            - { name: MAX_DELIVERIES, value: "3" }
+            - { name: PROCESS_DELAY, value: "0s" } # demo knob for the kill test
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+---
+# ---------------- network policy ----------------
+# Only pods in this namespace may reach anything in it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: same-namespace-only, namespace: hunt }
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from: [{ podSelector: {} }]
+---
+# KEDA's operator reads stream lag and pending counts straight from Redis.
+# Without this, scaling silently never happens. Check the namespace name:
+#   kubectl get pods -A | grep keda-operator
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: redis-from-keda, namespace: hunt }
+spec:
+  podSelector: { matchLabels: { app: redis } }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: keda } } }]
+      ports: [{ protocol: TCP, port: 6379 }]

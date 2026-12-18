@@ -1,0 +1,40 @@
+
+Retro-hunt run run-20261217T204550Z
+
+Hits by endpoint (top 15 of 66 endpoints, 86 indicators seen):
+  ENDPOINT  INDICATORS  EXAMPLES
+  ep-051    3           domain:c2-00953.bad-example.test, domain:c2-03369.bad-example.test
+  ep-006    2           sha256:8f4c2857a01f2f0d7794663863df66852a296b73ac156d883d3cc405f3ec9e9f, url:http://cdn-02559.bad-example.test/stage2
+  ep-012    2           sha256:6fd8670ce09e993a39f295785c6a05887f6536e5c3f56d66824772df6c27d8b4, url:http://cdn-03567.bad-example.test/stage2
+  ep-016    2           ip:198.18.14.53, url:http://cdn-04539.bad-example.test/stage2
+  ep-041    2           domain:c2-01213.bad-example.test, sha256:7a72566bc930e663a177465eb185c2bd48b8c47416b221dd21400dbb9d10be06
+  ep-043    2           domain:c2-03141.bad-example.test, domain:c2-04401.bad-example.test
+  ep-044    2           domain:c2-03477.bad-example.test, url:http://cdn-04179.bad-example.test/stage2
+  ep-046    2           ip:198.18.14.109, url:http://cdn-04715.bad-example.test/stage2
+  ep-048    2           ip:198.18.11.43, sha256:f616b4c148265a54f95a6219bf439d2c65377ad0bd5504e4ad7f57a8cf7a1496
+  ep-053    2           ip:198.18.4.89, sha256:a335cdca31bda218df7b2e6ab675abd1051b0e15bf45a3a1e3407bd2f85f6f93
+  ep-057    2           domain:c2-02869.bad-example.test, ip:198.18.1.55
+  ep-058    2           sha256:3a4c9ef9bfae530cef4ca5016363a0f936d89ccc1b17f2a83884d59b96dedae2, url:http://cdn-04647.bad-example.test/stage2
+  ep-061    2           domain:c2-02421.bad-example.test, sha256:9e14a49084b54d76f688a903886124b8f45c726421a7b8695cf4c1a281ade8a9
+  ep-066    2           domain:c2-02957.bad-example.test, ip:198.18.4.65
+  ep-072    2           domain:c2-01097.bad-example.test, url:http://cdn-03787.bad-example.test/stage2
+
+Reconciliation:
+  CHECK                               GOT   WANT  
+  indicators fetched from TIP         5000        
+  unique after dedupe                 5000        
+  batches queued                      50          
+  batches with a result (acked work)  50    50    PASS
+  indicators searched                 5000  5000  PASS
+  dead-lettered batches               0     0     PASS
+  pending (delivered, not acked)      0     0     PASS
+  lag (never delivered)               0     0     PASS
+
+Other counts:
+  hits: 86 (on 66 endpoints)
+  batches finished after a redelivery: 0
+  duplicate results dropped (batch finished twice): 0
+  429s absorbed by workers this run: 23
+  EDR since it started: 73 requests, 50 ok, 23 throttled (429), 0 rejected (400)
+
+RESULT: PASS, every batch was searched exactly once in the output, nothing pending, nothing lost.

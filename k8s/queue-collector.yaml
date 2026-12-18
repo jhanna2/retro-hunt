@@ -1,0 +1,71 @@
+# Queue collector: pipeline state -> Elasticsearch, for the "Retro-hunt pipeline" dashboard.
+# Needs in this namespace: secret hunt-collector-es (key es-password) and configmap es-http-ca
+# (key http_ca.crt); in Elasticsearch, user hunt_collector allowed to create documents in
+# hunt-metrics-* and hunt-batches-*. Set ES_URL below.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: queue-collector, namespace: hunt }
+---
+# Read-only, one object: the worker Deployment's replica counts.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: queue-collector, namespace: hunt }
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["worker"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: queue-collector, namespace: hunt }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: queue-collector }
+subjects: [{ kind: ServiceAccount, name: queue-collector, namespace: hunt }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: queue-collector, namespace: hunt }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: queue-collector } }
+  template:
+    metadata: { labels: { app: queue-collector } }
+    spec:
+      serviceAccountName: queue-collector
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: queue-collector
+          image: hunt:0.2.0
+          imagePullPolicy: Never
+          command: ["/queue-collector"]
+          env:
+            - { name: REDIS_ADDR, value: "redis:6379" }
+            - { name: EDR_URL, value: "http://mock-edr:8080" }
+            - { name: ES_URL, value: "https://<elasticsearch-host>:9200" }
+            - { name: ES_USER, value: "hunt_collector" }
+            - { name: ES_PASSWORD_FILE, value: "/secrets/es/password" }
+            - { name: ES_CA, value: "/ca/http_ca.crt" }
+            - { name: INTERVAL, value: "2s" }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: secrets, mountPath: /secrets, readOnly: true }
+            - { name: es-ca, mountPath: /ca, readOnly: true }
+      volumes:
+        - name: secrets
+          secret:
+            secretName: hunt-collector-es
+            defaultMode: 0440
+            items: [{ key: es-password, path: es/password }]
+        - name: es-ca
+          configMap: { name: es-http-ca }
