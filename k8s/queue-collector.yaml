@@ -69,3 +69,15 @@ spec:
             items: [{ key: es-password, path: es/password }]
         - name: es-ca
           configMap: { name: es-http-ca }
+---
+# Egress beyond the namespace defaults (see hunt.yaml): Elasticsearch and the Kubernetes
+# API (443 via the service IP, 6443 on the nodes). Ports only, so no addresses live in
+# the repo; narrow with ipBlock to your Elasticsearch and node addresses.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: queue-collector-egress, namespace: hunt }
+spec:
+  podSelector: { matchLabels: { app: queue-collector } }
+  policyTypes: ["Egress"]
+  egress:
+    - ports: [{ protocol: TCP, port: 9200 }, { protocol: TCP, port: 443 }, { protocol: TCP, port: 6443 }]

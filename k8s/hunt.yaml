@@ -5,6 +5,10 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: hunt
+  labels:
+    # Every pod here must meet the "restricted" Pod Security Standard.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
 ---
 # ---------------- Redis (Streams need 7.x for consumer group lag) ----------------
 apiVersion: apps/v1
@@ -21,6 +25,7 @@ spec:
         runAsUser: 999
         runAsGroup: 999
         seccompProfile: { type: RuntimeDefault }
+      automountServiceAccountToken: false
       containers:
         - name: redis
           image: redis:7.4-alpine
@@ -162,25 +167,98 @@ spec:
             limits: { memory: 64Mi }
 ---
 # ---------------- network policy ----------------
-# Only pods in this namespace may reach anything in it.
+# Default deny in both directions, then one rule per real connection.
+# Redis gets no egress at all (nothing to replicate from, nothing to call out to).
+# The collector's egress (Elasticsearch, Kubernetes API) is in queue-collector.yaml.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: { name: same-namespace-only, namespace: hunt }
+metadata: { name: default-deny, namespace: hunt }
 spec:
   podSelector: {}
-  policyTypes: ["Ingress"]
-  ingress:
-    - from: [{ podSelector: {} }]
+  policyTypes: ["Ingress", "Egress"]
 ---
-# KEDA's operator reads stream lag and pending counts straight from Redis.
-# Without this, scaling silently never happens. Check the namespace name:
-#   kubectl get pods -A | grep keda-operator
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: { name: redis-from-keda, namespace: hunt }
+metadata: { name: dns, namespace: hunt }
+spec:
+  podSelector:
+    matchExpressions: [{ key: app, operator: NotIn, values: [redis] }]
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+---
+# Redis: only the four components that use it, and the KEDA operator (it reads lag
+# and pending to scale). Check the operator's labels:
+#   kubectl get pods -n keda --show-labels | grep keda-operator
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: redis-ingress, namespace: hunt }
 spec:
   podSelector: { matchLabels: { app: redis } }
   policyTypes: ["Ingress"]
   ingress:
-    - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: keda } } }]
+    - from:
+        - podSelector:
+            matchExpressions: [{ key: app, operator: In, values: [worker, fetcher, aggregator, queue-collector] }]
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: keda } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: keda-operator } }
       ports: [{ protocol: TCP, port: 6379 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: to-redis, namespace: hunt }
+spec:
+  podSelector:
+    matchExpressions: [{ key: app, operator: In, values: [worker, fetcher, aggregator, queue-collector] }]
+  policyTypes: ["Egress"]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: redis } } }]
+      ports: [{ protocol: TCP, port: 6379 }]
+---
+# mock EDR: called by workers; its /stats is read by the aggregator and collector.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: mock-edr-ingress, namespace: hunt }
+spec:
+  podSelector: { matchLabels: { app: mock-edr } }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions: [{ key: app, operator: In, values: [worker, aggregator, queue-collector] }]
+      ports: [{ protocol: TCP, port: 8080 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: to-mock-edr, namespace: hunt }
+spec:
+  podSelector:
+    matchExpressions: [{ key: app, operator: In, values: [worker, aggregator, queue-collector] }]
+  policyTypes: ["Egress"]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: mock-edr } } }]
+      ports: [{ protocol: TCP, port: 8080 }]
+---
+# mock TIP: only the fetcher reads the indicator feed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: mock-tip-ingress, namespace: hunt }
+spec:
+  podSelector: { matchLabels: { app: mock-tip } }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: fetcher } } }]
+      ports: [{ protocol: TCP, port: 8080 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: to-mock-tip, namespace: hunt }
+spec:
+  podSelector: { matchLabels: { app: fetcher } }
+  policyTypes: ["Egress"]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: mock-tip } } }]
+      ports: [{ protocol: TCP, port: 8080 }]

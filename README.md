@@ -81,6 +81,23 @@ _Time in system rises steadily from 7 to 40 seconds: later batches waited longer
 | | Step Functions distributed map over the indicator list, with `MaxConcurrency`, batching and a failure tolerance |
 | Results stream, dedupe by batch ID | S3 or DynamoDB with a conditional write keyed on batch ID |
 
+## Security model and known gaps
+
+This is a one-time build, for learning, on a home lab. It is hardened where that was cheap, and the gaps are listed rather than hidden.
+
+**In place:**
+- Pod Security Admission enforces the `restricted` profile on the namespace: every container runs as non-root, with a read-only root filesystem, no capabilities, no privilege escalation and the RuntimeDefault seccomp profile.
+- One `FROM scratch` image of static binaries: no shell, no package manager.
+- Service account tokens are off everywhere except the collector, whose Role can only `get` the one `worker` Deployment.
+- NetworkPolicy denies everything in both directions, then allows each real connection by itself. Redis accepts only the four components that use it and the KEDA operator, and has no egress at all.
+- The collector's Elasticsearch password comes from a mounted Secret, and TLS is verified against a pinned CA.
+
+**Known gaps:**
+- **Redis has no password or TLS.** Anything allowed to reach it can read or write every stream. The sharpest consequence for a hunting pipeline: a forged "no hits" result written before the real one would hide a hit, and the reconciliation would still pass, because the counts match. The fix is a Redis ACL user per component from a Secret, TLS, a KEDA `TriggerAuthentication`, and results the aggregator can verify came from a worker.
+- The collector's egress is limited by port (9200, 443, 6443), not address, so no addresses live in the repo. Narrow it with `ipBlock` in a real environment.
+- Images are pinned by tag rather than digest, imported straight into the nodes, and not signed.
+- The Jobs have no resource limits, and Redis keeps everything in memory.
+
 ## What I'd add for production
 
 - **A shared rate limiter** (a token bucket in Redis or DynamoDB) so workers stay under the EDR limit instead of discovering it through 429s; adaptive concurrency.

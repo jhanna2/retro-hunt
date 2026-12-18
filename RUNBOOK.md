@@ -18,6 +18,7 @@ for ct in 200 201 202; do sudo pct push $ct /tmp/hunt-0.2.0.tar /tmp/hunt-0.2.0.
 ```
 kubectl get pods -A | grep keda-operator     # namespace must be "keda", else edit redis-from-keda in k8s/hunt.yaml
 kubectl apply -f k8s/hunt.yaml
+kubectl delete networkpolicy -n hunt same-namespace-only redis-from-keda --ignore-not-found   # replaced by default-deny + per-connection rules
 kubectl rollout status -n hunt deploy/redis deploy/mock-tip deploy/mock-edr
 ./scripts/reset.sh                           # creates the stream and consumer group
 kubectl apply -f k8s/scaledobject.yaml
